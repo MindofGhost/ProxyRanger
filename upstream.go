@@ -55,6 +55,10 @@ func dpiUploadProbe(
 	bytesPerChunk int,
 	delay time.Duration,
 ) (bytesWritten int, err error) {
+	start := time.Now()
+	stage := "prepare_request"
+	responseStarted := make(chan struct{})
+	responseReady := make(chan struct{})
 	readErrors := make(chan error, 1)
 	var tcpConn net.Conn
 	defer func() {
@@ -68,7 +72,19 @@ func dpiUploadProbe(
 			if ctx.Err() != nil {
 				err = ctx.Err()
 			}
-			err = fmt.Errorf("upload probe wrote %d/%d bytes: %w", bytesWritten, bytesTotal, err)
+			firstByte, headersReceived := false, false
+			select {
+			case <-responseStarted:
+				firstByte = true
+			default:
+			}
+			select {
+			case <-responseReady:
+				firstByte, headersReceived = true, true
+			default:
+			}
+			err = fmt.Errorf("upload probe wrote %d/%d bytes: stage=%s elapsed=%s first_byte=%t response_headers=%t: %w",
+				bytesWritten, bytesTotal, stage, time.Since(start), firstByte, headersReceived, err)
 		}
 		if tcpConn != nil {
 			tcpConn.Close()
@@ -85,6 +101,7 @@ func dpiUploadProbe(
 		targetPort = "443"
 	}
 	address := net.JoinHostPort(req.URL.Hostname(), targetPort)
+	stage = "proxy_connect"
 	dialer := net.Dialer{Timeout: time.Duration(cfg.Timeouts.CheckProxy.DialContext) * time.Millisecond}
 	tcpConn, err = dialer.DialContext(ctx, "tcp", proxyURL.Host)
 	if err != nil {
@@ -111,6 +128,7 @@ func dpiUploadProbe(
 	}
 
 	// Establish TLS inside the tunnel.
+	stage = "tls_handshake"
 	tlsConn := tls.Client(tcpConn, &tls.Config{
 		RootCAs: certPool, ServerName: req.URL.Hostname(),
 		NextProtos: []string{"http/1.1"},
@@ -126,16 +144,25 @@ func dpiUploadProbe(
 	}
 
 	// Recognize a final HTTP response, but keep sending after an early reply.
-	responseReady := make(chan struct{})
 	go func() {
 		reader := bufio.NewReader(tlsConn)
-		var err error
-		for {
+		// Peek leaves the first byte in the buffer for the HTTP parser.
+		_, err := reader.Peek(1)
+		if err == nil {
+			close(responseStarted)
+			log.Printf("PUT Proxy %s first response byte from %s | elapsed=%s", proxyURL, target, time.Since(start))
+		}
+		for err == nil {
 			var resp *http.Response
 			resp, err = http.ReadResponse(reader, req)
 			if err != nil {
 				break
 			}
+			log.Printf("PUT Proxy %s response from %s | elapsed=%s | protocol=%s status=%q server=%q content_type=%q content_length=%d close=%t via=%q cf_ray=%q cf_mitigated=%q retry_after=%q set_cookie=%t",
+				proxyURL, target, time.Since(start), resp.Proto, resp.Status,
+				resp.Header.Get("Server"), resp.Header.Get("Content-Type"), resp.ContentLength, resp.Close,
+				resp.Header.Get("Via"), resp.Header.Get("CF-Ray"), resp.Header.Get("CF-Mitigated"),
+				resp.Header.Get("Retry-After"), len(resp.Header.Values("Set-Cookie")) > 0)
 			if resp.StatusCode >= 200 {
 				close(responseReady)
 				// Read the raw stream so an empty early response does not
@@ -153,6 +180,7 @@ func dpiUploadProbe(
 	}()
 
 	// Send the HTTP headers without handing body transmission to http.Client.
+	stage = "write_headers"
 	req.Header.Set("User-Agent", cfg.UserAgent)
 	req.Header.Set("Accept-Encoding", "identity")
 	req.Header.Set("Content-Type", "application/octet-stream")
@@ -167,6 +195,7 @@ func dpiUploadProbe(
 	}
 
 	// Write exactly bytesTotal bytes, pausing only between chunks.
+	stage = "upload"
 	buf := make([]byte, min(bytesPerChunk, bytesTotal))
 	for bytesWritten < bytesTotal {
 		select {
@@ -193,8 +222,10 @@ func dpiUploadProbe(
 			}
 		}
 	}
+	log.Printf("PUT Proxy %s upload complete to %s | bytes=%d | elapsed=%s", proxyURL, target, bytesWritten, time.Since(start))
 	// Writes can finish in local/proxy buffers even when the site is stalled.
 	// Require an HTTP response too; bound the wait by both configured timeouts.
+	stage = "wait_response"
 	var responseTimeout <-chan time.Time
 	if timeout := cfg.Timeouts.CheckProxy.ResponseHeaderTimeout; timeout > 0 {
 		responseTimeout = time.After(time.Duration(timeout) * time.Millisecond)
