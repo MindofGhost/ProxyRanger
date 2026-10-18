@@ -54,21 +54,39 @@ func dpiUploadProbe(
 	bytesTotal int,
 	bytesPerChunk int,
 	delay time.Duration,
-) (bytesWritten int, err error) {
+) (res CheckResult) {
+	start := time.Now()
+	bytesWritten := 0
+	var err error
+	responseStatus := make(chan int, 1)
 	readErrors := make(chan error, 1)
 	var tcpConn net.Conn
 	defer func() {
 		// Preserve the failure before closing the connection ourselves.
 		if err != nil {
 			select {
-			case cause := <-readErrors:
-				err = cause
+			case err = <-readErrors:
 			default:
 			}
 			if ctx.Err() != nil {
 				err = ctx.Err()
 			}
-			err = fmt.Errorf("upload probe wrote %d/%d bytes: %w", bytesWritten, bytesTotal, err)
+			res.OK = errors.Is(err, context.Canceled) || errors.Is(err, net.ErrClosed) ||
+				strings.Contains(err.Error(), "use of closed network connection")
+			if !res.OK {
+				log.Printf("PUT Proxy %s failed for %s | bytes=%d/%d | error=%v", proxyURL, target, bytesWritten, bytesTotal, err)
+			}
+		} else {
+			res.OK = true
+			log.Printf("PUT Proxy %s wrote %d bytes to %s in %s", proxyURL, bytesWritten, target, time.Since(start))
+		}
+		res.Bytes = int64(bytesWritten)
+		select {
+		case res.Status = <-responseStatus:
+		default:
+		}
+		if res.Status >= 400 && res.Status != 404 && res.Status != 405 && res.Status != 418 {
+			res.OK = false
 		}
 		if tcpConn != nil {
 			tcpConn.Close()
@@ -78,7 +96,7 @@ func dpiUploadProbe(
 	// Connect to the proxy and open a tunnel to the site.
 	req, err := http.NewRequestWithContext(ctx, "PUT", "https://"+target, nil)
 	if err != nil {
-		return bytesWritten, err
+		return res
 	}
 	targetPort := req.URL.Port()
 	if targetPort == "" {
@@ -86,9 +104,8 @@ func dpiUploadProbe(
 	}
 	address := net.JoinHostPort(req.URL.Hostname(), targetPort)
 	dialer := net.Dialer{Timeout: time.Duration(cfg.Timeouts.CheckProxy.DialContext) * time.Millisecond}
-	tcpConn, err = dialer.DialContext(ctx, "tcp", proxyURL.Host)
-	if err != nil {
-		return bytesWritten, err
+	if tcpConn, err = dialer.DialContext(ctx, "tcp", proxyURL.Host); err != nil {
+		return res
 	}
 	// Closing the raw connection also interrupts a blocked TLS read or write.
 	stop := context.AfterFunc(ctx, func() { tcpConn.Close() })
@@ -99,15 +116,16 @@ func dpiUploadProbe(
 		URL:    &url.URL{Opaque: address},
 		Host:   address,
 	}
-	if err := connectReq.Write(tcpConn); err != nil {
-		return bytesWritten, err
+	if err = connectReq.Write(tcpConn); err != nil {
+		return res
 	}
 	resp, err := http.ReadResponse(bufio.NewReader(tcpConn), connectReq)
 	if err != nil {
-		return bytesWritten, err
+		return res
 	}
 	if resp.StatusCode != http.StatusOK {
-		return bytesWritten, fmt.Errorf("proxy CONNECT returned %s", resp.Status)
+		err = fmt.Errorf("proxy CONNECT returned %s", resp.Status)
+		return res
 	}
 
 	// Establish TLS inside the tunnel.
@@ -121,8 +139,8 @@ func dpiUploadProbe(
 		handshakeCtx, cancel = context.WithTimeout(ctx, time.Duration(timeout)*time.Millisecond)
 		defer cancel()
 	}
-	if err := tlsConn.HandshakeContext(handshakeCtx); err != nil {
-		return bytesWritten, err
+	if err = tlsConn.HandshakeContext(handshakeCtx); err != nil {
+		return res
 	}
 
 	// Recognize a final HTTP response, but keep sending after an early reply.
@@ -137,6 +155,7 @@ func dpiUploadProbe(
 				break
 			}
 			if resp.StatusCode >= 200 {
+				responseStatus <- resp.StatusCode
 				close(responseReady)
 				// Read the raw stream so an empty early response does not
 				// close the connection while the upload is still running.
@@ -162,8 +181,8 @@ func dpiUploadProbe(
 	fmt.Fprintf(&headers, "PUT %s HTTP/1.1\r\nHost: %s\r\n", req.URL.RequestURI(), req.URL.Host)
 	req.Header.Write(&headers)
 	headers.WriteString("\r\n")
-	if _, err := io.WriteString(tlsConn, headers.String()); err != nil {
-		return bytesWritten, err
+	if _, err = io.WriteString(tlsConn, headers.String()); err != nil {
+		return res
 	}
 
 	// Write exactly bytesTotal bytes, pausing only between chunks.
@@ -171,24 +190,27 @@ func dpiUploadProbe(
 	for bytesWritten < bytesTotal {
 		select {
 		case <-ctx.Done():
-			return bytesWritten, ctx.Err()
-		case err := <-readErrors:
-			return bytesWritten, err
+			err = ctx.Err()
+			return res
+		case err = <-readErrors:
+			return res
 		default:
 		}
 		chunk := buf[:min(len(buf), bytesTotal-bytesWritten)]
 		rand.Read(chunk)
-		n, err := tlsConn.Write(chunk)
+		var n int
+		n, err = tlsConn.Write(chunk)
 		bytesWritten += n
 		if err != nil {
-			return bytesWritten, err
+			return res
 		}
 		if bytesWritten < bytesTotal && delay > 0 {
 			select {
 			case <-ctx.Done():
-				return bytesWritten, ctx.Err()
-			case err := <-readErrors:
-				return bytesWritten, err
+				err = ctx.Err()
+				return res
+			case err = <-readErrors:
+				return res
 			case <-time.After(delay):
 			}
 		}
@@ -221,7 +243,7 @@ func dpiUploadProbe(
 		default:
 		}
 	}
-	return bytesWritten, err
+	return res
 }
 
 func makeRequest(client *http.Client, req *http.Request, proxyURL *url.URL, target, method string) CheckResult {
@@ -303,8 +325,7 @@ func checkProxy(ctx context.Context, proxyURL *url.URL, target string, method st
 		ctx, cancel := context.WithTimeout(ctx, time.Duration(cfg.Timeouts.CheckProxy.Timeout)*time.Millisecond)
 		defer cancel()
 
-		start := time.Now()
-		bytesWritten, err := dpiUploadProbe(
+		return dpiUploadProbe(
 			ctx,
 			proxyURL,
 			target,
@@ -312,21 +333,6 @@ func checkProxy(ctx context.Context, proxyURL *url.URL, target string, method st
 			cfg.DPI.UploadProbe.ChunkSizeBytes,
 			time.Duration(cfg.DPI.UploadProbe.DelayMS)*time.Millisecond,
 		)
-
-		if err != nil {
-			if errors.Is(err, context.Canceled) || errors.Is(err, net.ErrClosed) {
-				return CheckResult{OK: true, Bytes: int64(bytesWritten)}
-			}
-
-			if strings.Contains(err.Error(), "use of closed network connection") {
-				return CheckResult{OK: true, Bytes: int64(bytesWritten)}
-			}
-			log.Printf("PUT Remove proxy %s from check for %s. Returned error: %s. DPI or site restrictions?", proxyURL, target, err)
-			return CheckResult{Bytes: int64(bytesWritten)}
-		}
-
-		log.Printf("PUT Proxy %s wrote %d bytes to %s in %s", proxyURL, bytesWritten, target, time.Since(start))
-		return CheckResult{OK: true, Bytes: int64(bytesWritten)}
 	}
 
 	jar, err := cookiejar.New(nil)
@@ -771,6 +777,14 @@ func checkDomain(domain string, proxies []*Proxy) {
 				cancel()
 				cacheSet(domain, r.Proxy.URL)
 				log.Printf("Selected proxy %s for domain %s via PUT", r.Proxy.URL, domain)
+				return
+			}
+		}
+		for _, r := range resultsPUT {
+			if r.Status > 0 {
+				r.OK = true
+				cacheSet(domain, r.Proxy.URL)
+				log.Printf("Selected proxy %s for domain %s via PUT with status %d", r.Proxy.URL, domain, r.Status)
 				return
 			}
 			if r.Bytes > 0 {
