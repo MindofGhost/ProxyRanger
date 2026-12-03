@@ -34,12 +34,14 @@ type ServerConfig struct {
 }
 
 type Proxy struct {
-	URL           string           `yaml:"url"`
-	ParsedURL     *url.URL         `yaml:"-"`
-	Blacklist     []string         `yaml:"blacklist"`
-	blackcompiled []*regexp.Regexp `yaml:"-"`
-	Whitelist     []string         `yaml:"whitelist"`
-	whitecompiled []*regexp.Regexp `yaml:"-"`
+	URL              string           `yaml:"url"`
+	IgnoreErrors     bool             `yaml:"ignoreErrors"`
+	IgnoreErrorCodes []int            `yaml:"ignoreErrorCodes"`
+	ParsedURL        *url.URL         `yaml:"-"`
+	Blacklist        []string         `yaml:"blacklist"`
+	blackcompiled    []*regexp.Regexp `yaml:"-"`
+	Whitelist        []string         `yaml:"whitelist"`
+	whitecompiled    []*regexp.Regexp `yaml:"-"`
 }
 
 type Timeouts struct {
@@ -123,6 +125,9 @@ func validateConfig(c *Config) error {
 
 	for i := range c.Proxies {
 		p := &c.Proxies[i]
+		if p.IgnoreErrorCodes == nil {
+			p.IgnoreErrorCodes = []int{503}
+		}
 
 		if p.URL == "" {
 			return fmt.Errorf("proxy[%d].url is required", i)

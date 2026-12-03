@@ -14,6 +14,7 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptrace"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -810,6 +811,17 @@ func checkDomain(domain string, proxies []*Proxy) {
 }
 
 func checkDomainExeptions(domain string, results []*ProxyResult, proxies []*Proxy, method string) []*Proxy {
+	filteredResults := make([]*ProxyResult, 0, len(results))
+	filteredProxies := make([]*Proxy, 0, len(proxies))
+	for _, r := range results {
+		if r.Proxy.IgnoreErrors && slices.Contains(r.Proxy.IgnoreErrorCodes, r.Status) {
+			continue
+		}
+		filteredResults = append(filteredResults, r)
+		filteredProxies = append(filteredProxies, r.Proxy)
+	}
+	results, proxies = filteredResults, filteredProxies
+
 	localProxies := make([]*Proxy, 0, len(proxies))
 	for _, v := range results {
 		if v.Status != 0 {

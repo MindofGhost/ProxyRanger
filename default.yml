@@ -7,6 +7,8 @@ server:
 
 proxies:
   # - url: http://127.0.0.1:8880
+  #   ignoreErrors: false
+  #   ignoreErrorCodes: [502, 503]
   # - url: http://127.0.0.1:8888
   # - url: http://127.0.0.1:9994
   #   blacklist:
