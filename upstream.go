@@ -814,6 +814,8 @@ func checkDomainExeptions(domain string, results []*ProxyResult, proxies []*Prox
 	filteredResults := make([]*ProxyResult, 0, len(results))
 	filteredProxies := make([]*Proxy, 0, len(proxies))
 	for _, r := range results {
+		log.Printf("%s Proxy %s for domain %s: status=%d ignoreErrors=%t ignoreErrorCodes=%v",
+			method, r.Proxy.URL, domain, r.Status, r.Proxy.IgnoreErrors, r.Proxy.IgnoreErrorCodes)
 		if r.Proxy.IgnoreErrors && slices.Contains(r.Proxy.IgnoreErrorCodes, r.Status) {
 			continue
 		}

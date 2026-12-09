@@ -126,7 +126,7 @@ func validateConfig(c *Config) error {
 	for i := range c.Proxies {
 		p := &c.Proxies[i]
 		if p.IgnoreErrorCodes == nil {
-			p.IgnoreErrorCodes = []int{503}
+			p.IgnoreErrorCodes = []int{0, 503}
 		}
 
 		if p.URL == "" {
