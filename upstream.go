@@ -822,10 +822,9 @@ func checkDomainExeptions(domain string, results []*ProxyResult, proxies []*Prox
 		filteredResults = append(filteredResults, r)
 		filteredProxies = append(filteredProxies, r.Proxy)
 	}
-	results, proxies = filteredResults, filteredProxies
 
-	localProxies := make([]*Proxy, 0, len(proxies))
-	for _, v := range results {
+	localProxies := make([]*Proxy, 0, len(filteredProxies))
+	for _, v := range filteredResults {
 		if v.Status != 0 {
 			localProxies = append(localProxies, v.Proxy)
 		}
@@ -835,17 +834,17 @@ func checkDomainExeptions(domain string, results []*ProxyResult, proxies []*Prox
 		return localProxies
 	}
 
-	idx := len(proxies) - 1
-	for i := len(proxies) - 1; i > 0; i-- {
-		if results[i].Status == results[i-1].Status {
+	idx := len(filteredProxies) - 1
+	for i := len(filteredProxies) - 1; i > 0; i-- {
+		if filteredResults[i].Status == filteredResults[i-1].Status {
 			idx--
-			if i != 1 || len(proxies) == len(cfg.Proxies) || (results[i].Status == 403 && i == 1 && len(proxies) > 2) {
+			if i != 1 || len(proxies) == len(cfg.Proxies) || (filteredResults[i].Status == 403 && i == 1 && len(proxies) > 2) {
 				continue
 			}
 		}
-		if idx != len(proxies)-1 {
+		if idx != len(filteredProxies)-1 {
 			log.Printf("Updated proxy %s for domain %s based on %s response difference", proxies[idx].URL, domain, method)
-			return proxies[idx : idx+1]
+			return filteredProxies[idx : idx+1]
 		}
 	}
 	return localProxies
