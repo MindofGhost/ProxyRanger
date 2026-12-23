@@ -789,13 +789,19 @@ func checkDomain(domain string, proxies []*Proxy) {
 				return
 			}
 			if r.Bytes > 0 {
-				resultWithBytesPUT = r
+				if resultWithBytesPUTсount > 0 {
+					if resultWithBytesPUT.Bytes < r.Bytes {
+						resultWithBytesPUT = r
+					}
+				} else {
+					resultWithBytesPUT = r
+				}
 				resultWithBytesPUTсount++
 			}
 		}
-		if resultWithBytesPUTсount == 1 {
+		if resultWithBytesPUTсount > 0 {
 			cacheSet(domain, resultWithBytesPUT.Proxy.URL)
-			log.Printf("Selected proxy %s for domain %s as the only PUT proxy with written bytes (%d)", resultWithBytesPUT.Proxy.URL, domain, resultWithBytesPUT.Bytes)
+			log.Printf("Selected proxy %s for domain %s with the most bytes transferred (%d)", resultWithBytesPUT.Proxy.URL, domain, resultWithBytesPUT.Bytes)
 			return
 		}
 	}
