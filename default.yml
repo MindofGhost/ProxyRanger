@@ -20,7 +20,6 @@ timeouts:
   checkProxy:
     TLSHandshakeTimeout: 1800
     responseHeaderTimeout: 2500
-    expectContinueTimeout: 500
     dialContext: 1000
     timeout: 3000
   clientConnection:

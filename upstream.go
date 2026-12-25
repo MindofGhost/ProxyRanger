@@ -350,7 +350,6 @@ func checkProxy(ctx context.Context, proxyURL *url.URL, target string, method st
 			}).DialContext,
 			TLSHandshakeTimeout:   time.Duration(cfg.Timeouts.CheckProxy.TLSHandshakeTimeout) * time.Millisecond,
 			ResponseHeaderTimeout: time.Duration(cfg.Timeouts.CheckProxy.ResponseHeaderTimeout) * time.Millisecond,
-			ExpectContinueTimeout: time.Duration(cfg.Timeouts.CheckProxy.ExpectContinueTimeout) * time.Millisecond,
 			DisableCompression:    true,
 			TLSClientConfig: &tls.Config{
 				RootCAs: certPool,
@@ -818,7 +817,7 @@ func checkDomain(domain string, proxies []*Proxy) {
 
 func checkDomainExeptions(domain string, results []*ProxyResult, proxies []*Proxy, method string) []*Proxy {
 	filteredResults := make([]*ProxyResult, 0, len(results))
-	filteredProxies := make([]*Proxy, 0, len(proxies))
+	localProxies := make([]*Proxy, 0, len(results))
 	for _, r := range results {
 		log.Printf("%s Proxy %s for domain %s: status=%d ignoreErrors=%t ignoreErrorCodes=%v",
 			method, r.Proxy.URL, domain, r.Status, r.Proxy.IgnoreErrors, r.Proxy.IgnoreErrorCodes)
@@ -826,13 +825,8 @@ func checkDomainExeptions(domain string, results []*ProxyResult, proxies []*Prox
 			continue
 		}
 		filteredResults = append(filteredResults, r)
-		filteredProxies = append(filteredProxies, r.Proxy)
-	}
-
-	localProxies := make([]*Proxy, 0, len(filteredProxies))
-	for _, v := range filteredResults {
-		if v.Status != 0 {
-			localProxies = append(localProxies, v.Proxy)
+		if r.Status != 0 {
+			localProxies = append(localProxies, r.Proxy)
 		}
 	}
 	if len(localProxies) == 1 {
@@ -840,17 +834,17 @@ func checkDomainExeptions(domain string, results []*ProxyResult, proxies []*Prox
 		return localProxies
 	}
 
-	idx := len(filteredProxies) - 1
-	for i := len(filteredProxies) - 1; i > 0; i-- {
+	idx := len(filteredResults) - 1
+	for i := len(filteredResults) - 1; i > 0; i-- {
 		if filteredResults[i].Status == filteredResults[i-1].Status {
 			idx--
 			if i != 1 || len(proxies) == len(cfg.Proxies) || (filteredResults[i].Status == 403 && i == 1 && len(proxies) > 2) {
 				continue
 			}
 		}
-		if idx != len(filteredProxies)-1 {
-			log.Printf("Updated proxy %s for domain %s based on %s response difference", proxies[idx].URL, domain, method)
-			return filteredProxies[idx : idx+1]
+		if idx != len(filteredResults)-1 {
+			log.Printf("Updated proxy %s for domain %s based on %s response difference", filteredResults[idx].Proxy.URL, domain, method)
+			return []*Proxy{filteredResults[idx].Proxy}
 		}
 	}
 	return localProxies

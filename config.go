@@ -52,7 +52,6 @@ type Timeouts struct {
 type CheckProxyTimeouts struct {
 	TLSHandshakeTimeout   int `yaml:"TLSHandshakeTimeout"`   // ms
 	ResponseHeaderTimeout int `yaml:"responseHeaderTimeout"` // ms
-	ExpectContinueTimeout int `yaml:"expectContinueTimeout"` // ms
 	DialContext           int `yaml:"dialContext"`           // ms
 	Timeout               int `yaml:"timeout"`               // ms
 }
