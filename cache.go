@@ -42,16 +42,27 @@ func cacheGet(key string) CacheResult {
 func loadCache() {
 	f, err := os.Open(cfg.Server.CacheFile)
 	if err != nil {
-		slog.Warn("No cache file found, starting fresh")
+		if os.IsNotExist(err) {
+			slog.Debug("No cache file found, starting fresh", "file", cfg.Server.CacheFile)
+		} else {
+			slog.Error("Failed to open cache file", "file", cfg.Server.CacheFile, "error", err)
+		}
 	} else {
 		defer f.Close()
-		json.NewDecoder(f).Decode(&cache)
-		slog.Info("Loaded cache from disk")
+		if err := json.NewDecoder(f).Decode(&cache); err != nil {
+			slog.Warn("Failed to decode cache, continuing without a complete persisted cache", "file", cfg.Server.CacheFile, "error", err)
+		} else {
+			slog.Info("Loaded cache from disk")
+		}
 	}
 
 	uf, err := os.Open(cfg.Server.UserCacheFile)
 	if err != nil {
-		slog.Warn("user.json not found, skipping")
+		if os.IsNotExist(err) {
+			slog.Debug("User cache file not found, skipping", "file", cfg.Server.UserCacheFile)
+		} else {
+			slog.Error("Failed to open user cache file", "file", cfg.Server.UserCacheFile, "error", err)
+		}
 		return
 	}
 	defer uf.Close()
@@ -83,7 +94,9 @@ func saveCache() {
 		return
 	}
 	defer f.Close()
-	json.NewEncoder(f).Encode(cache)
+	if err := json.NewEncoder(f).Encode(cache); err != nil {
+		slog.Error("Failed to write cache", "file", cfg.Server.CacheFile, "error", err)
+	}
 }
 
 func cacheCleanup(maxAge time.Duration) {

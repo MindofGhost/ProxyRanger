@@ -270,11 +270,11 @@ logging:
 
 The default is `info`. Each level also includes messages from higher levels:
 
-- `trace`: individual probe results, response statuses, timings, byte counts, filtering, incoming requests and tunnel lifecycle.
-- `debug`: check stages.
+- `trace`: detailed probe results, response statuses, timings, byte counts, filtering, incoming requests and tunnel lifecycle.
+- `debug`: check stages, failed probe candidates, CONNECT attempts and absent optional cache/certificate files.
 - `info`: startup, cache loading and route selections.
-- `warn`: failed probes, incomplete responses, fallback routing and rejected certificates.
-- `error`: request forwarding failures, configuration, certificate file and cache errors.
+- `warn`: fallback routing, failed upstream connections for user requests, unreadable cache contents and rejected certificates.
+- `error`: configuration, internal request handling, certificate file access and cache read/write errors.
 
 Output is text written to stderr, visible in the console and Docker logs. Restart the application after changing the level.
 

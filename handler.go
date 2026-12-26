@@ -46,13 +46,13 @@ func handleConnection(w http.ResponseWriter, r *http.Request) {
 
 		upstream, ok := findWorkingProxy(domain)
 		if !ok {
-			slog.Error("No working proxy found", "domain", domain)
+			slog.Warn("No working proxy found", "domain", domain)
 			clientConn.Write([]byte("HTTP/1.1 502 Bad Gateway\r\n\r\n"))
 			clientConn.Close()
 			return
 		}
 
-		slog.Info("CONNECT", "target", target, "proxy", upstream)
+		slog.Debug("CONNECT", "target", target, "proxy", upstream)
 
 		upURL, err := url.Parse(upstream)
 		if err != nil {
@@ -70,7 +70,7 @@ func handleConnection(w http.ResponseWriter, r *http.Request) {
 
 		upstreamConn, err := dialer.Dial("tcp", upURL.Host)
 		if err != nil {
-			slog.Error("Dial upstream error", "proxy", upstream, "target", target, "error", err)
+			slog.Warn("Dial upstream error", "proxy", upstream, "target", target, "error", err)
 			clientConn.Write([]byte("HTTP/1.1 502 Bad Gateway\r\n\r\n"))
 			clientConn.Close()
 			return
@@ -89,7 +89,7 @@ func handleConnection(w http.ResponseWriter, r *http.Request) {
 		// Отправляем CONNECT на upstream
 		connectReq := "CONNECT " + target + " HTTP/1.1\r\nHost: " + target + "\r\n\r\n"
 		if _, err := upstreamConn.Write([]byte(connectReq)); err != nil {
-			slog.Error("Upstream write error", "proxy", upstream, "target", target, "error", err)
+			slog.Warn("Upstream write error", "proxy", upstream, "target", target, "error", err)
 			clientConn.Close()
 			upstreamConn.Close()
 			return
@@ -99,7 +99,7 @@ func handleConnection(w http.ResponseWriter, r *http.Request) {
 		reader := bufio.NewReader(upstreamConn)
 		resp, err := http.ReadResponse(reader, r)
 		if err != nil {
-			slog.Error("Upstream CONNECT read error", "proxy", upstream, "target", target, "error", err)
+			slog.Warn("Upstream CONNECT read error", "proxy", upstream, "target", target, "error", err)
 			clientConn.Close()
 			upstreamConn.Close()
 			return
@@ -107,7 +107,7 @@ func handleConnection(w http.ResponseWriter, r *http.Request) {
 		resp.Body.Close()
 
 		if resp.StatusCode != 200 {
-			slog.Error("Upstream refused CONNECT", "proxy", upstream, "status", resp.StatusCode, "target", r.Host)
+			slog.Warn("Upstream refused CONNECT", "proxy", upstream, "status", resp.StatusCode, "target", r.Host)
 			clientConn.Write([]byte("HTTP/1.1 502 Bad Gateway\r\n\r\n"))
 			clientConn.Close()
 			upstreamConn.Close()

@@ -65,7 +65,7 @@ func loadCerts(dir string) *x509.CertPool {
 	files, err := os.ReadDir(dir)
 	if err != nil {
 		if os.IsNotExist(err) {
-			slog.Warn("CA directory does not exist - skipping", "directory", dir)
+			slog.Debug("CA directory does not exist - skipping", "directory", dir)
 			return pool
 		}
 		slog.Error("Failed to read CA directory", "directory", dir, "error", err)
@@ -98,7 +98,7 @@ func loadCerts(dir string) *x509.CertPool {
 	if added > 0 {
 		slog.Info("Loaded custom certificates", "count", added, "directory", dir)
 	} else {
-		slog.Info("No custom certificates found", "directory", dir)
+		slog.Debug("No custom certificates found", "directory", dir)
 	}
 
 	return pool
