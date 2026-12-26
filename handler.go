@@ -52,7 +52,7 @@ func handleConnection(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		slog.Debug("CONNECT", "target", target, "proxy", upstream)
+		slog.Info("CONNECT", "target", target, "proxy", upstream)
 
 		upURL, err := url.Parse(upstream)
 		if err != nil {
