@@ -1,5 +1,5 @@
 # === Build stage ===
-FROM golang:1.25.5 AS builder
+FROM --platform=$BUILDPLATFORM golang:1.25.5 AS builder
 
 WORKDIR /app
 
@@ -9,13 +9,12 @@ RUN go mod download
 # copy source
 COPY . .
 
-# SET compiller settings (ARMv7)
-ENV GOOS=linux
-ENV GOARCH=arm64
-ENV CGO_ENABLED=0
+ARG TARGETOS
+ARG TARGETARCH
 
 # Build binary
-RUN go build -ldflags="-s -w -buildid=" -trimpath -o proxy
+RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} \
+    go build -ldflags="-s -w -buildid=" -trimpath -o proxy .
 
 # === Final stage ===
 FROM alpine:latest

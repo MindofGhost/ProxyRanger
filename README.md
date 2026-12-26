@@ -137,13 +137,49 @@ ProxyRanger will use these certificates for domain accessibility checks.
 
 ### 6. Build and run via Docker Compose
 
-Edit the Dockerfile and adjust the GOARCH environment variable. Most users will use `amd64`. On ARM devices like OrangePi, set it to `arm64`.
+The Dockerfile automatically builds for Docker's target platform (`amd64` or `arm64`); no edits are needed.
 
 ```
 docker compose up --build -d
 ```
 
 By default, ProxyRanger listens on all interfaces at port `9990`.
+
+To build locally for the current machine:
+
+```bash
+docker build -t proxyranger:local .
+```
+
+To explicitly select an architecture:
+
+```bash
+docker buildx build --platform linux/arm64 --load -t proxyranger:arm64 .
+docker buildx build --platform linux/amd64 --load -t proxyranger:amd64 .
+```
+
+Cross-platform builds may need QEMU support. A multi-platform image can be published with:
+
+```bash
+docker buildx build --platform linux/amd64,linux/arm64 --push -t YOUR_REGISTRY/proxyranger:latest .
+```
+
+#### GitHub Actions images and releases
+
+The Docker workflow runs on pushes to `dev` and `master`, and can also be started manually from the Actions tab for either branch. Images are published to `ghcr.io/<owner>/proxyranger` using `GITHUB_TOKEN` with package and repository write permissions. Each image tag contains both `linux/amd64` and `linux/arm64`; Docker selects the appropriate architecture when pulling.
+
+The version comes from the nearest reachable Git version tag. `master` uses stable tags such as `v2.0.0`. `dev` uses tags such as `v2.0.0-dev`; if none exists in its history, it uses the nearest stable version and appends `-dev`. Build tags are excluded from version lookup. Push version tags before the branch push that should use them; pushing only a tag does not trigger this workflow.
+
+For version `v2.0.0` and workflow run number `20`:
+
+| Branch | Moving tag | Version tag | Build tag / release tag |
+|---|---|---|---|
+| `master` | `latest` | `v2.0.0` | `v2.0.0-b20` |
+| `dev` | `latest-dev` | `v2.0.0-dev` | `v2.0.0-b20-dev` |
+
+Moving and version image tags are updated on subsequent builds. The build number is `github.run_number`, shared by runs of this workflow across both branches; reruns retain the same number. Every successful image publication creates a GitHub Release with the build tag pointing to the built commit. Releases from `dev` are pre-releases and never become the latest stable release. Release notes contain image tags and the image digest.
+
+For a public project, check the GHCR package visibility after the first publication if anonymous pulls are needed. No Docker Hub credentials are required.
 
 #### Check container logs:
 

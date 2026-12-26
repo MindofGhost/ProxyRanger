@@ -1,0 +1,138 @@
+name: Build and publish Docker images
+
+on:
+  push:
+    branches: [dev, master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  packages: write
+
+concurrency:
+  group: docker-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  docker:
+    if: github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository and tags
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Prepare image tags
+        id: meta
+        shell: bash
+        env:
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          suffix=""
+          latest="latest"
+          prerelease=false
+          if [[ "$BRANCH" == "dev" ]]; then
+            suffix="-dev"
+            latest="latest-dev"
+            prerelease=true
+          fi
+
+          version=""
+          if [[ "$BRANCH" == "dev" ]]; then
+            version=$(git describe --tags --abbrev=0 --match 'v[0-9]*-dev' --exclude '*-b[0-9]*' HEAD 2>/dev/null || true)
+          fi
+          if [[ -z "$version" ]]; then
+            version=$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude '*-*' HEAD 2>/dev/null || true)
+            if [[ -z "$version" ]]; then
+              echo '::error::No reachable version tag found. Add a tag such as v2.0.0 or v2.0.0-dev before building.'
+              exit 1
+            fi
+            version="${version}${suffix}"
+          fi
+          if [[ ! "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+${suffix}$ ]]; then
+            echo "::error::Invalid version tag: $version"
+            exit 1
+          fi
+          base="${version%-dev}"
+          build_version="${base}-b${GITHUB_RUN_NUMBER}${suffix}"
+          {
+            echo "image=$image"
+            echo "version=$version"
+            echo "build_version=$build_version"
+            echo "prerelease=$prerelease"
+            echo "tags<<IMAGE_TAGS"
+            echo "${image}:${latest}"
+            echo "${image}:${version}"
+            echo "${image}:${build_version}"
+            echo "IMAGE_TAGS"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v4
+        with:
+          platforms: arm64
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and publish both architectures
+        id: build
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ steps.meta.outputs.build_version }}
+          cache-from: type=gha,scope=${{ github.ref_name }}
+          cache-to: type=gha,mode=max,scope=${{ github.ref_name }}
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          IMAGE: ${{ steps.meta.outputs.image }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          BUILD_VERSION: ${{ steps.meta.outputs.build_version }}
+          PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+          IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "Docker images for linux/amd64 and linux/arm64:"
+            echo
+            echo '```text'
+            echo "$IMAGE_TAGS"
+            echo '```'
+            echo
+            echo "Version: $VERSION"
+            echo "Commit: $GITHUB_SHA"
+            echo "Digest: ${IMAGE}@${DIGEST}"
+          } > "$RUNNER_TEMP/release-notes.md"
+          # A rerun uses the same build number and must not create another release.
+          if gh release view "$BUILD_VERSION" > /dev/null 2>&1; then
+            gh release edit "$BUILD_VERSION" --notes-file "$RUNNER_TEMP/release-notes.md"
+          else
+            gh release create "$BUILD_VERSION" \
+              --target "$GITHUB_SHA" \
+              --title "$BUILD_VERSION" \
+              --notes-file "$RUNNER_TEMP/release-notes.md" \
+              --prerelease="$PRERELEASE" \
+              --latest="$([[ "$PRERELEASE" == false ]] && echo true || echo false)"
+          fi
