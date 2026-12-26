@@ -2,7 +2,7 @@ package main
 
 import (
 	"encoding/json"
-	"log"
+	"log/slog"
 	"os"
 	"time"
 )
@@ -42,22 +42,22 @@ func cacheGet(key string) CacheResult {
 func loadCache() {
 	f, err := os.Open(cfg.Server.CacheFile)
 	if err != nil {
-		log.Println("No cache file found, starting fresh")
+		slog.Warn("No cache file found, starting fresh")
 	} else {
 		defer f.Close()
 		json.NewDecoder(f).Decode(&cache)
-		log.Println("Loaded cache from disk")
+		slog.Info("Loaded cache from disk")
 	}
 
 	uf, err := os.Open(cfg.Server.UserCacheFile)
 	if err != nil {
-		log.Println("user.json not found, skipping")
+		slog.Warn("user.json not found, skipping")
 		return
 	}
 	defer uf.Close()
 
 	if err := json.NewDecoder(uf).Decode(&userCache); err != nil {
-		log.Printf("Failed to decode user.json: %v", err)
+		slog.Error("Failed to decode user.json", "error", err)
 		return
 	}
 
@@ -69,7 +69,7 @@ func loadCache() {
 		}
 	}
 
-	log.Printf("Cache loaded. Total entries after merging: %d", len(cache))
+	slog.Info("Cache loaded", "entries", len(cache))
 
 }
 
@@ -79,7 +79,7 @@ func saveCache() {
 	defer cacheMu.RUnlock()
 	f, err := os.Create(cfg.Server.CacheFile)
 	if err != nil {
-		log.Println("Failed to save cache:", err)
+		slog.Error("Failed to save cache", "error", err)
 		return
 	}
 	defer f.Close()

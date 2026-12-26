@@ -1,13 +1,15 @@
 package main
 
 import (
+	"context"
 	"crypto/x509"
 	_ "embed"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -28,6 +30,33 @@ var (
 	cfg        Config
 )
 
+const levelTrace slog.Level = -8
+
+func logTrace(message string, args ...any) {
+	slog.Log(context.Background(), levelTrace, message, args...)
+}
+
+func configureLogging(levelName string) error {
+	var level slog.Level
+	if strings.EqualFold(levelName, "trace") {
+		level = levelTrace
+	} else if levelName != "" {
+		if err := level.UnmarshalText([]byte(levelName)); err != nil {
+			return fmt.Errorf("invalid logging.level %q: %w", levelName, err)
+		}
+	}
+	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{
+		Level: level,
+		ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
+			if len(groups) == 0 && a.Key == slog.LevelKey && a.Value.Any() == levelTrace {
+				return slog.String(slog.LevelKey, "TRACE")
+			}
+			return a
+		},
+	})))
+	return nil
+}
+
 func loadCerts(dir string) *x509.CertPool {
 	pool, err := x509.SystemCertPool()
 	if err != nil || pool == nil {
@@ -36,10 +65,10 @@ func loadCerts(dir string) *x509.CertPool {
 	files, err := os.ReadDir(dir)
 	if err != nil {
 		if os.IsNotExist(err) {
-			log.Printf("CA directory %s does not exist - skipping", dir)
+			slog.Warn("CA directory does not exist - skipping", "directory", dir)
 			return pool
 		}
-		log.Printf("Failed to read %s: %v", dir, err)
+		slog.Error("Failed to read CA directory", "directory", dir, "error", err)
 		return pool
 	}
 
@@ -55,21 +84,21 @@ func loadCerts(dir string) *x509.CertPool {
 
 		data, err := os.ReadFile(filepath.Join(dir, file.Name()))
 		if err != nil {
-			log.Printf("Failed to read %s: %v", file.Name(), err)
+			slog.Error("Failed to read certificate", "file", file.Name(), "error", err)
 			continue
 		}
 
 		if pool.AppendCertsFromPEM(data) {
 			added++
 		} else {
-			log.Printf("Failed to append certificate %s", file.Name())
+			slog.Warn("Failed to append certificate", "file", file.Name())
 		}
 	}
 
 	if added > 0 {
-		log.Printf("Added %d custom certificates from %s", added, dir)
+		slog.Info("Loaded custom certificates", "count", added, "directory", dir)
 	} else {
-		log.Printf("No custom certificates found in %s", dir)
+		slog.Info("No custom certificates found", "directory", dir)
 	}
 
 	return pool
@@ -78,10 +107,15 @@ func loadCerts(dir string) *x509.CertPool {
 func main() {
 	cfg, err := LoadConfig("config.yml")
 	if err != nil {
-		log.Fatal(err)
+		slog.Error("Failed to load configuration", "error", err)
+		os.Exit(1)
+	}
+	if err := configureLogging(cfg.Logging.Level); err != nil {
+		slog.Error("Failed to configure logging", "error", err)
+		os.Exit(1)
 	}
 	for _, p := range cfg.Proxies {
-		log.Println("proxy:", p.URL, "blacklist:", p.Blacklist, "whitelist:", p.Whitelist)
+		slog.Info("Configured proxy", "proxy", p.URL, "blacklist", p.Blacklist, "whitelist", p.Whitelist)
 	}
 	loadCache()
 	certPool = loadCerts(cfg.Server.CertPath)
@@ -111,6 +145,9 @@ func main() {
 		Handler: http.HandlerFunc(handleConnection),
 	}
 
-	log.Println("Proxy server listening on ", fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port))
-	log.Fatal(server.ListenAndServe())
+	slog.Info("Proxy server listening", "address", server.Addr)
+	if err := server.ListenAndServe(); err != nil {
+		slog.Error("Proxy server stopped", "error", err)
+		os.Exit(1)
+	}
 }

@@ -17,12 +17,17 @@ var defaultConfigYAML []byte
 // ---------------- STRUCTS ----------------
 
 type Config struct {
-	Server    ServerConfig `yaml:"server"`
-	Proxies   []Proxy      `yaml:"proxies"`
-	Timeouts  Timeouts     `yaml:"timeouts"`
-	DPI       DPIConfig    `yaml:"dpi"`
-	UserAgent string       `yaml:"userAgent"`
-	Cache     Cache        `yaml:"cache"`
+	Server    ServerConfig  `yaml:"server"`
+	Proxies   []Proxy       `yaml:"proxies"`
+	Timeouts  Timeouts      `yaml:"timeouts"`
+	DPI       DPIConfig     `yaml:"dpi"`
+	UserAgent string        `yaml:"userAgent"`
+	Cache     Cache         `yaml:"cache"`
+	Logging   LoggingConfig `yaml:"logging"`
+}
+
+type LoggingConfig struct {
+	Level string `yaml:"level"`
 }
 
 type ServerConfig struct {

@@ -223,6 +223,25 @@ Meaning:
 - `recheckWindowSeconds` — recheck rate-limit window in seconds
 
 
+## Logging
+
+Console logging uses Go's standard `log/slog` library. Set the minimum level in `config.yml`:
+
+```yaml
+logging:
+  level: info
+```
+
+The default is `info`. Each level also includes messages from higher levels:
+
+- `trace`: individual probe results, response statuses, timings, byte counts, filtering, incoming requests and tunnel lifecycle.
+- `debug`: check stages.
+- `info`: startup, cache loading and route selections.
+- `warn`: failed probes, incomplete responses, fallback routing and rejected certificates.
+- `error`: request forwarding failures, configuration, certificate file and cache errors.
+
+Output is text written to stderr, visible in the console and Docker logs. Restart the application after changing the level.
+
 ## Current limitations
 
 - Some DPI systems may still require manual override rules

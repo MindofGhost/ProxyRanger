@@ -8,7 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/cookiejar"
@@ -75,11 +75,11 @@ func dpiUploadProbe(
 			res.OK = errors.Is(err, context.Canceled) || errors.Is(err, net.ErrClosed) ||
 				strings.Contains(err.Error(), "use of closed network connection")
 			if !res.OK {
-				log.Printf("PUT Proxy %s failed for %s | bytes=%d/%d | error=%v", proxyURL, target, bytesWritten, bytesTotal, err)
+				slog.Warn("PUT probe failed", "proxy", proxyURL, "domain", target, "bytes", bytesWritten, "totalBytes", bytesTotal, "error", err)
 			}
 		} else {
 			res.OK = true
-			log.Printf("PUT Proxy %s wrote %d bytes to %s in %s", proxyURL, bytesWritten, target, time.Since(start))
+			slog.Debug("PUT probe completed", "proxy", proxyURL, "domain", target, "bytes", bytesWritten, "duration", time.Since(start))
 		}
 		res.Bytes = int64(bytesWritten)
 		select {
@@ -265,7 +265,7 @@ func makeRequest(client *http.Client, req *http.Request, proxyURL *url.URL, targ
 	resp, err := client.Do(req)
 	if err != nil {
 		if !errors.Is(err, context.Canceled) && errors.Is(err, context.DeadlineExceeded) {
-			log.Printf("%s Proxy %s failed to reach %s: %v", method, proxyURL, target, err)
+			slog.Warn("Proxy failed to reach domain", "method", method, "proxy", proxyURL, "domain", target, "error", err)
 		}
 		return res
 	}
@@ -274,7 +274,7 @@ func makeRequest(client *http.Client, req *http.Request, proxyURL *url.URL, targ
 	res.Status = resp.StatusCode
 
 	if resp.StatusCode >= 400 && resp.StatusCode != 404 && resp.StatusCode != 405 && resp.StatusCode != 418 {
-		log.Printf("%s Proxy %s returned bad status %d for %s", method, proxyURL, resp.StatusCode, target)
+		slog.Warn("Proxy returned bad status", "method", method, "proxy", proxyURL, "status", resp.StatusCode, "domain", target)
 		return res
 	}
 
@@ -291,15 +291,13 @@ func makeRequest(client *http.Client, req *http.Request, proxyURL *url.URL, targ
 	}
 
 	if readErr != nil {
-		log.Printf("%s Proxy %s body read error for %s: %v (bytes=%d, time=%s, ttfb=%s)",
-			method, proxyURL, target, readErr, n, totalTime, ttfb)
+		slog.Warn("Response body read error", "method", method, "proxy", proxyURL, "domain", target, "error", readErr, "bytes", n, "duration", totalTime, "ttfb", ttfb)
 		return res
 	}
 
 	// Проверка полной доставки
 	if method != "HEAD" && resp.ContentLength > 0 && n != resp.ContentLength {
-		log.Printf("%s Proxy %s returned only %d bytes instead of %d for %s. Bad proxy or DPI detected",
-			method, proxyURL, n, resp.ContentLength, target)
+		slog.Warn("Incomplete response body", "method", method, "proxy", proxyURL, "domain", target, "bytes", n, "expectedBytes", resp.ContentLength)
 		return res
 	}
 
@@ -308,13 +306,11 @@ func makeRequest(client *http.Client, req *http.Request, proxyURL *url.URL, targ
 		res.Speed = float64(n) / totalTime.Seconds()
 	}
 	if n < 30000 {
-		log.Printf("%s Proxy %s return only %d bytes. Too short responce",
-			method, proxyURL, n)
+		slog.Debug("Response too short", "method", method, "proxy", proxyURL, "domain", target, "bytes", n)
 		return res
 	}
 
-	log.Printf("%s Proxy %s OK %s | bytes=%d | time=%s | ttfb=%s | speed=%.2f KB/s",
-		method, proxyURL, target, n, totalTime, ttfb, res.Speed/1024)
+	slog.Debug("Proxy check passed", "method", method, "proxy", proxyURL, "domain", target, "bytes", n, "duration", totalTime, "ttfb", ttfb, "speedKBps", res.Speed/1024)
 
 	res.OK = true
 	return res
@@ -494,7 +490,7 @@ func findWorkingProxy(domain string) (string, bool) {
 		}
 	}
 	// fallback на последний
-	log.Printf("All proxies failed for %s, falling back to last proxy %s", domain, cfg.Proxies[len(cfg.Proxies)-1].URL)
+	slog.Warn("All proxies failed, falling back to last proxy", "domain", domain, "proxy", cfg.Proxies[len(cfg.Proxies)-1].URL)
 	return cfg.Proxies[len(cfg.Proxies)-1].URL, true
 }
 
@@ -548,7 +544,7 @@ func filterProxies(domain string, proxies []*Proxy, blacklist bool) []*Proxy {
 			skip = true
 			for _, re := range p.whitecompiled {
 				if re.MatchString(domain) {
-					log.Printf("Proxy %s added for priority check %s (whitelist match: %s)", p.URL, domain, re.String())
+					slog.Debug("Proxy added for priority check", "proxy", p.URL, "domain", domain, "whitelist", re.String())
 					skip = false
 					break
 				}
@@ -558,7 +554,7 @@ func filterProxies(domain string, proxies []*Proxy, blacklist bool) []*Proxy {
 		if !skip {
 			for _, re := range p.blackcompiled {
 				if re.MatchString(domain) {
-					log.Printf("Proxy %s skipped for domain %s (blacklist match: %s)", p.URL, domain, re.String())
+					slog.Debug("Proxy skipped", "proxy", p.URL, "domain", domain, "blacklist", re.String())
 					skip = true
 					break
 				}
@@ -583,7 +579,7 @@ func runCheck(domain string, proxies []*Proxy) chan struct{} {
 	if !loaded {
 		go func() {
 			defer closeChannel(domain)
-			log.Printf("Run check for domain %s", domain)
+			slog.Debug("Run check", "domain", domain)
 			if len(WLProxies) > 0 {
 				checkDomain(domain, WLProxies)
 			}
@@ -681,7 +677,7 @@ func checkDomain(domain string, proxies []*Proxy) {
 	resultsGET := make([]*ProxyResult, 0, len(proxies))
 	// ctx := context.WithoutCancel(context.Background())
 	// if cfg.DPI.UsePUTinRechecks || len(proxies) > 1 {
-	// 	log.Printf("Start PUT check for domain %s", domain)
+	// 	slog.Debug("Start PUT check", "domain", domain)
 	// 	for _, proxy := range proxies {
 	// 		resultsPUT = append(resultsPUT, checkProxyAsync(ctx, proxy, domain, "PUT"))
 	// 	}
@@ -697,15 +693,15 @@ func checkDomain(domain string, proxies []*Proxy) {
 
 	// if len(localProxies) == 0 {
 	// 	if len(proxies) > 1 {
-	// 		log.Printf("All proxy for domain %s failed in full check. Return proxies back", domain)
+	// 		slog.Debug("All proxies failed in full check, restoring proxy list", "domain", domain)
 	// 		localProxies = proxies
 	// 	} else {
-	// 		log.Printf("All proxy for domain %s failed", domain)
+	// 		slog.Debug("All proxies failed", "domain", domain)
 	// 		return
 	// 	}
 	// }
 
-	log.Printf("Start GET check for domain %s", domain)
+	slog.Debug("Start GET check", "domain", domain)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	for _, proxy := range proxies {
@@ -716,12 +712,12 @@ func checkDomain(domain string, proxies []*Proxy) {
 		if r.OK {
 			cancel()
 			cacheSet(domain, r.Proxy.URL)
-			log.Printf("Selected proxy %s for domain %s via GET", r.Proxy.URL, domain)
+			slog.Info("Selected proxy via GET", "proxy", r.Proxy.URL, "domain", domain)
 			return
 		}
 	}
 
-	log.Printf("Start HEAD check for domain %s", domain)
+	slog.Debug("Start HEAD check", "domain", domain)
 	for _, proxy := range proxies {
 		resultsHEAD = append(resultsHEAD, checkProxyAsync(ctx, proxy, domain, "HEAD"))
 	}
@@ -730,7 +726,7 @@ func checkDomain(domain string, proxies []*Proxy) {
 		if r.OK {
 			cancel()
 			cacheSet(domain, r.Proxy.URL)
-			log.Printf("Selected proxy %s for domain %s via HEAD", r.Proxy.URL, domain)
+			slog.Info("Selected proxy via HEAD", "proxy", r.Proxy.URL, "domain", domain)
 			return
 		}
 	}
@@ -765,7 +761,7 @@ func checkDomain(domain string, proxies []*Proxy) {
 		if len(uniqueProxies) == 0 {
 			uniqueProxies = proxies
 		}
-		log.Printf("Start PUT check for domain %s", domain)
+		slog.Debug("Start PUT check", "domain", domain)
 		for _, proxy := range uniqueProxies {
 			resultsPUT = append(resultsPUT, checkProxyAsync(ctx, proxy, domain, "PUT"))
 		}
@@ -776,7 +772,7 @@ func checkDomain(domain string, proxies []*Proxy) {
 			if r.OK {
 				cancel()
 				cacheSet(domain, r.Proxy.URL)
-				log.Printf("Selected proxy %s for domain %s via PUT", r.Proxy.URL, domain)
+				slog.Info("Selected proxy via PUT", "proxy", r.Proxy.URL, "domain", domain)
 				return
 			}
 		}
@@ -784,7 +780,7 @@ func checkDomain(domain string, proxies []*Proxy) {
 			if r.Status > 0 {
 				r.OK = true
 				cacheSet(domain, r.Proxy.URL)
-				log.Printf("Selected proxy %s for domain %s via PUT with status %d", r.Proxy.URL, domain, r.Status)
+				slog.Info("Selected proxy via PUT with HTTP status", "proxy", r.Proxy.URL, "domain", domain, "status", r.Status)
 				return
 			}
 			if r.Bytes > 0 {
@@ -800,7 +796,7 @@ func checkDomain(domain string, proxies []*Proxy) {
 		}
 		if resultWithBytesPUTсount > 0 {
 			cacheSet(domain, resultWithBytesPUT.Proxy.URL)
-			log.Printf("Selected proxy %s for domain %s with the most bytes transferred (%d)", resultWithBytesPUT.Proxy.URL, domain, resultWithBytesPUT.Bytes)
+			slog.Info("Selected proxy with the most bytes transferred", "proxy", resultWithBytesPUT.Proxy.URL, "domain", domain, "bytes", resultWithBytesPUT.Bytes)
 			return
 		}
 	}
@@ -809,7 +805,7 @@ func checkDomain(domain string, proxies []*Proxy) {
 	if len(proxies) != 1 {
 		if res := cacheGet(mainDom); res.Found {
 			cacheSet(domain, res.Value)
-			log.Printf("Updated proxy %s for domain %s based on mainDomain", res.Value, domain)
+			slog.Info("Selected proxy based on main domain", "proxy", res.Value, "domain", domain, "mainDomain", mainDom)
 			return
 		}
 	}
@@ -819,8 +815,7 @@ func checkDomainExeptions(domain string, results []*ProxyResult, proxies []*Prox
 	filteredResults := make([]*ProxyResult, 0, len(results))
 	localProxies := make([]*Proxy, 0, len(results))
 	for _, r := range results {
-		log.Printf("%s Proxy %s for domain %s: status=%d ignoreErrors=%t ignoreErrorCodes=%v",
-			method, r.Proxy.URL, domain, r.Status, r.Proxy.IgnoreErrors, r.Proxy.IgnoreErrorCodes)
+		slog.Debug("Proxy response", "method", method, "proxy", r.Proxy.URL, "domain", domain, "status", r.Status, "ignoreErrors", r.Proxy.IgnoreErrors, "ignoreErrorCodes", r.Proxy.IgnoreErrorCodes)
 		if r.Proxy.IgnoreErrors && slices.Contains(r.Proxy.IgnoreErrorCodes, r.Status) {
 			continue
 		}
@@ -830,7 +825,7 @@ func checkDomainExeptions(domain string, results []*ProxyResult, proxies []*Prox
 		}
 	}
 	if len(localProxies) == 1 {
-		log.Printf("Updated proxy %s for domain %s as its only one working proxy in %s", localProxies[0].URL, domain, method)
+		slog.Info("Selected only proxy with HTTP status", "proxy", localProxies[0].URL, "domain", domain, "method", method)
 		return localProxies
 	}
 
@@ -843,7 +838,7 @@ func checkDomainExeptions(domain string, results []*ProxyResult, proxies []*Prox
 			}
 		}
 		if idx != len(filteredResults)-1 {
-			log.Printf("Updated proxy %s for domain %s based on %s response difference", filteredResults[idx].Proxy.URL, domain, method)
+			slog.Info("Selected proxy based on response difference", "proxy", filteredResults[idx].Proxy.URL, "domain", domain, "method", method)
 			return []*Proxy{filteredResults[idx].Proxy}
 		}
 	}

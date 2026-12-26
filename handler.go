@@ -3,7 +3,7 @@ package main
 import (
 	"bufio"
 	"io"
-	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -22,7 +22,7 @@ func copyHeader(dst, src http.Header) {
 
 // Основной обработчик HTTP и HTTPS
 func handleConnection(w http.ResponseWriter, r *http.Request) {
-	// log.Printf("Incoming request: %s %s Host: %s\n", r.Method, r.URL, r.Host)
+	logTrace("Incoming request", "method", r.Method, "url", r.URL, "host", r.Host)
 
 	if r.Method == http.MethodConnect {
 		hj, ok := w.(http.Hijacker)
@@ -33,7 +33,7 @@ func handleConnection(w http.ResponseWriter, r *http.Request) {
 
 		clientConn, _, err := hj.Hijack()
 		if err != nil {
-			log.Println("Hijack error:", err)
+			slog.Error("Hijack error", "error", err)
 			return
 		}
 
@@ -46,17 +46,17 @@ func handleConnection(w http.ResponseWriter, r *http.Request) {
 
 		upstream, ok := findWorkingProxy(domain)
 		if !ok {
-			log.Printf("No working proxy found for %s", domain)
+			slog.Error("No working proxy found", "domain", domain)
 			clientConn.Write([]byte("HTTP/1.1 502 Bad Gateway\r\n\r\n"))
 			clientConn.Close()
 			return
 		}
 
-		log.Printf("CONNECT %s via %s", target, upstream)
+		slog.Info("CONNECT", "target", target, "proxy", upstream)
 
 		upURL, err := url.Parse(upstream)
 		if err != nil {
-			log.Printf("Invalid upstream URL: %v", err)
+			slog.Error("Invalid upstream URL", "error", err)
 			clientConn.Write([]byte("HTTP/1.1 502 Bad Gateway\r\n\r\n"))
 			clientConn.Close()
 			return
@@ -70,7 +70,7 @@ func handleConnection(w http.ResponseWriter, r *http.Request) {
 
 		upstreamConn, err := dialer.Dial("tcp", upURL.Host)
 		if err != nil {
-			log.Printf("Dial upstream error: %v", err)
+			slog.Error("Dial upstream error", "proxy", upstream, "target", target, "error", err)
 			clientConn.Write([]byte("HTTP/1.1 502 Bad Gateway\r\n\r\n"))
 			clientConn.Close()
 			return
@@ -89,7 +89,7 @@ func handleConnection(w http.ResponseWriter, r *http.Request) {
 		// Отправляем CONNECT на upstream
 		connectReq := "CONNECT " + target + " HTTP/1.1\r\nHost: " + target + "\r\n\r\n"
 		if _, err := upstreamConn.Write([]byte(connectReq)); err != nil {
-			log.Printf("Upstream write error: %v", err)
+			slog.Error("Upstream write error", "proxy", upstream, "target", target, "error", err)
 			clientConn.Close()
 			upstreamConn.Close()
 			return
@@ -99,7 +99,7 @@ func handleConnection(w http.ResponseWriter, r *http.Request) {
 		reader := bufio.NewReader(upstreamConn)
 		resp, err := http.ReadResponse(reader, r)
 		if err != nil {
-			log.Printf("Upstream CONNECT read error: %v", err)
+			slog.Error("Upstream CONNECT read error", "proxy", upstream, "target", target, "error", err)
 			clientConn.Close()
 			upstreamConn.Close()
 			return
@@ -107,7 +107,7 @@ func handleConnection(w http.ResponseWriter, r *http.Request) {
 		resp.Body.Close()
 
 		if resp.StatusCode != 200 {
-			log.Printf("Upstream %s refused CONNECT (%d) to %s", upstream, resp.StatusCode, r.Host)
+			slog.Error("Upstream refused CONNECT", "proxy", upstream, "status", resp.StatusCode, "target", r.Host)
 			clientConn.Write([]byte("HTTP/1.1 502 Bad Gateway\r\n\r\n"))
 			clientConn.Close()
 			upstreamConn.Close()
@@ -121,7 +121,7 @@ func handleConnection(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		// log.Printf("Tunnel established: %s <-> %s", clientConn.RemoteAddr(), target)
+		logTrace("Tunnel established", "client", clientConn.RemoteAddr(), "target", target)
 
 		// Двунаправленное копирование с корректным закрытием
 		done := make(chan struct{}, 2)
@@ -149,7 +149,7 @@ func handleConnection(w http.ResponseWriter, r *http.Request) {
 		upstreamConn.Close()
 		clientConn.Close()
 
-		// log.Printf("Tunnel closed: %s", target)
+		logTrace("Tunnel closed", "target", target)
 		return
 	}
 	// HTTP GET/POST

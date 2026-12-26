@@ -1,3 +1,6 @@
+logging:
+  level: info # trace, debug, info, warn, error
+
 server:
   host: ""
   port: 9990
